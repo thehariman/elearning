@@ -1,0 +1,15 @@
+{
+  "name": "thiranex-elearning",
+  "version": "1.0.0",
+  "description": "Thiranex EduTech LLP – Integrated Skill Development Programme landing page with secure enquiry e-mail API (elearning.thiranex.in)",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test-mail": "node server.js --test-mail"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  }
+}
