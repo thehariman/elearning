@@ -3,6 +3,11 @@
   'use strict';
 
   var MAIL = 'training.thiranex@gmail.com';
+  /* Opened by double-clicking index.html: there is no server behind /api, so say so plainly */
+  var AS_FILE = location.protocol === 'file:';
+  var IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  var LOCAL_503 = 'The server is running, but no delivery is set up yet. Open the <strong>.env</strong> file in the project folder, fill in <strong>SHEETS_SECRET</strong> (and/or <strong>SMTP_PASS</strong>), then close and re-run start.bat.';
+  var FILE_MSG = 'This page was opened as a plain file, so the form cannot reach the server. Double-click <strong>start.bat</strong> in the project folder and use <strong>http://localhost:3000</strong>, or open the live website.';
 
   /* ---------- Footer year ---------- */
   var yr = document.getElementById('year');
@@ -72,7 +77,7 @@
       name: function (v) { return !v ? 'Please enter your full name.' : (v.length < 2 || !/^[\p{L}][\p{L}\p{M} .'\-]*$/u.test(v)) ? 'Please enter a valid name (letters only).' : ''; },
       email: function (v) { return !v ? 'Please enter your email address.' : (v.length > 120 || !/^[^\s@<>()[\]\\,;:"]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$/.test(v)) ? 'Please enter a valid email, e.g. name@example.com.' : ''; },
       mobile: function (v) {
-        var d = String(v).replace(/[\s\-()]/g, '').replace(/^\+?91/, '').replace(/^0/, '');
+        var d = String(v).replace(/[\s\-()]/g, '').replace(/^(?:\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '');
         return !v ? 'Please enter your mobile number.' : !/^[6-9]\d{9}$/.test(d) ? 'Enter a valid 10-digit Indian mobile number (starting with 6-9).' : '';
       },
       college: function (v) { return !v ? 'Please enter your college or institution.' : v.length < 2 ? 'Please enter at least 2 characters.' : ''; },
@@ -116,7 +121,7 @@
       Object.keys(F).forEach(function (k) { var m = R[k](val(k)); err(k, m); if (m && !bad) bad = document.getElementById(F[k]); });
       if (bad) { bad.focus(); bstat('Please correct the highlighted fields.', true); return; }
       bstat('', false); busy(true);
-      var d = val('mobile').replace(/[\s\-()]/g, '').replace(/^\+?91/, '').replace(/^0/, '');
+      var d = val('mobile').replace(/[\s\-()]/g, '').replace(/^(?:\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '');
       var ctrl = 'AbortController' in window ? new AbortController() : null;
       var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 25000);
       fetch('/api/brochure', {
@@ -139,6 +144,8 @@
         if (r.status === 400 && r.data.errors) {
           Object.keys(r.data.errors).forEach(function (k) { if (F[k]) err(k, r.data.errors[k]); });
           bstat('Please correct the highlighted fields.', true);
+        } else if (r.status === 503 && IS_LOCAL) {
+          bstat(LOCAL_503, true);
         } else if (r.status === 429) {
           bstat('Too many attempts. Please wait a few minutes and try again.' + mailFallback(), true);
         } else {
@@ -146,7 +153,7 @@
         }
       }).catch(function (e2) {
         clearTimeout(timer); busy(false);
-        bstat((e2 && e2.name === 'AbortError' ? 'The request took too long.' : 'We could not reach the server. Please check your connection.') + ' Please try again.' + mailFallback(), true);
+        bstat(AS_FILE ? FILE_MSG : (e2 && e2.name === 'AbortError' ? 'The request took too long.' : 'We could not reach the server. Please check your connection.') + ' Please try again.' + mailFallback(), true);
       });
     });
   })();
@@ -200,7 +207,7 @@
 
   function normaliseMobile(v) {
     var d = String(v).replace(/[\s\-()]/g, '');
-    d = d.replace(/^\+?91/, '').replace(/^0/, '');
+    d = d.replace(/^(?:\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '');
     return /^[6-9]\d{9}$/.test(d) ? d : '';
   }
 
@@ -320,6 +327,8 @@
       if (r.status === 400 && r.data.errors) {
         Object.keys(r.data.errors).forEach(function (k) { if (FIELD_IDS[k]) showError(k, r.data.errors[k]); });
         setStatus('Please correct the highlighted fields.', true);
+      } else if (r.status === 503 && IS_LOCAL) {
+        setStatus(LOCAL_503, true);
       } else if (r.status === 429) {
         setStatus('Too many attempts. Please wait a few minutes and try again.' + mailFallback(), true);
       } else {
@@ -328,7 +337,7 @@
     }).catch(function (err) {
       clearTimeout(timer);
       setLoading(false);
-      setStatus((err && err.name === 'AbortError'
+      setStatus(AS_FILE ? FILE_MSG : (err && err.name === 'AbortError'
         ? 'The request took too long.'
         : 'We could not reach the server. Please check your connection.') + ' Please try again.' + mailFallback(), true);
     });

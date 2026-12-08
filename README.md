@@ -1,4 +1,4 @@
-﻿# THIRANEX E-Learning – Integrated Skill Development Programme
+# THIRANEX E-Learning – Integrated Skill Development Programme
 
 Landing page for **https://elearning.thiranex.in**, built from `Thiranex_College_Brochure_v4.pdf` and the original `logo.png`.
 Enquiries go to **training.thiranex@gmail.com** through a small Node backend, so the SMTP password never reaches the browser.
@@ -8,8 +8,10 @@ Enquiries go to **training.thiranex@gmail.com** through a small Node backend, so
 | File | Purpose |
 |---|---|
 | `index.html`, `styles.css`, `script.js` | The landing page (no framework, no build step) |
+| `start.bat` | Windows one-click launcher for local use |
 | `server.js` | Serves the site and handles `POST /api/enquiry` (validation, anti-spam, e-mail) |
 | `package.json`, `package-lock.json` | One dependency: `nodemailer` |
+| `google-apps-script.gs` | Paste into your Google Sheet (Apps Script) so enquiries and brochure leads are stored there |
 | `.env.example` | Template for server settings. Copy to `.env` (never commit `.env`) |
 | `logo.png` | Original logo, used unmodified |
 | `kings-logo.png` | Kings Engineering College logo (MoU partner), used unmodified |
@@ -21,6 +23,9 @@ Enquiries go to **training.thiranex@gmail.com** through a small Node backend, so
 | `robots.txt`, `sitemap.xml` | SEO |
 
 ## Run locally
+
+**Windows, easiest:** double-click `start.bat`. It installs what is needed, opens the settings file once, starts the server and opens http://localhost:3000. Always use that address. Opening `index.html` directly shows the design but the forms cannot submit, because they need the server.
+
 
 Requires Node.js 18 or newer.
 
@@ -54,6 +59,23 @@ Any other SMTP provider (Zoho, Brevo, Amazon SES, Google Workspace) works. Set `
 
 Each enquiry arrives as one e-mail, subject `New enquiry [THX-YYYYMMDD-XXXXXX] Name – Domain`, with **Reply-To set to the student**, so you can answer straight from the inbox. If sending fails, the student sees an error, and the enquiry is also saved to `failed-enquiries.jsonl` on the server so nothing is lost.
 
+## Store leads in Google Sheets
+
+Every enquiry and every brochure-download lead is added as a row to a Google Sheet, in addition to the e-mail. The sheet is written by a small Google Apps Script that you own, so no Google credentials are ever stored on the website server. Only a shared secret is.
+
+1. Create a new Google Sheet (for example "Thiranex Leads") in the Google account that should own the data.
+2. Open **Extensions → Apps Script**, delete the sample code and paste the whole of `google-apps-script.gs`. Save.
+3. Open **Project Settings (gear icon) → Script properties → Add script property**: name `SECRET`, value = a long random string you make up (30+ characters). Save.
+4. Click **Deploy → New deployment → type: Web app**. Execute as **Me**, Who has access **Anyone**. Click **Deploy**, approve the permissions and copy the **Web app URL**.
+5. On the website server set `SHEETS_WEBHOOK_URL` to that URL and `SHEETS_SECRET` to the same secret (in `.env` or the host's environment variables), then restart.
+6. Submit a test enquiry and a brochure download. The tabs **Enquiries** and **Brochure Leads** are created automatically on the first row.
+
+Notes:
+- Requests without the correct secret are rejected, so the public web-app URL cannot be used to write to your sheet.
+- If you later edit the script, use **Deploy → Manage deployments → Edit → New version** (the URL stays the same).
+- If the sheet is unreachable, the e-mail still goes out and a copy is kept in `failed-enquiries.jsonl` / `brochure-leads.jsonl` on the server. An enquiry is accepted if at least one of e-mail or sheet succeeds.
+- Keep the sheet private; it contains students' personal details.
+
 ## Environment variables
 
 | Variable | Default | Notes |
@@ -66,6 +88,7 @@ Each enquiry arrives as one e-mail, subject `New enquiry [THX-YYYYMMDD-XXXXXX] N
 | `MAIL_FROM` | `SMTP_USER` | Sender address (must be allowed by your SMTP provider) |
 | `TRUST_PROXY` | off | Set `1` behind Nginx / a PaaS so real visitor IPs are used for rate limiting |
 | `FORCE_HTTPS` | off | Set `1` to redirect HTTP → HTTPS (needs `TRUST_PROXY=1` behind a proxy) |
+| `SHEETS_WEBHOOK_URL` / `SHEETS_SECRET` | – | Google Sheet storage (next section) |
 | `DAILY_CAP` | `400` | Maximum enquiries accepted per day |
 
 ## Deploy to elearning.thiranex.in
@@ -139,7 +162,7 @@ Required fields are validated in the browser and again on the server (e-mail for
 
 ## Brochure download popup
 
-Every "Download Programme Brochure (PDF)" button opens a popup asking for name, email, mobile, college and consent. On submit the server saves the lead to `brochure-leads.jsonl` (never public), e-mails it to `MAIL_TO` when SMTP is set, and returns a one-hour download link. The PDF is not publicly linkable and is not in the sitemap.
+Every "Download Programme Brochure (PDF)" button opens a popup asking for name, email, mobile, college and consent. On submit the server saves the lead to `brochure-leads.jsonl` (never public), appends it to the Google Sheet when configured, e-mails it to `MAIL_TO` when SMTP is set, and returns a one-hour download link. The PDF is not publicly linkable and is not in the sitemap.
 
 ## Regenerating the brochure PDF
 

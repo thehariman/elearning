@@ -34,6 +34,9 @@ const MAIL_FROM = env.MAIL_FROM || SMTP_USER;
 const TRUST_PROXY = env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true';
 const FORCE_HTTPS = env.FORCE_HTTPS === '1' || env.FORCE_HTTPS === 'true';
 const MAIL_CONFIGURED = Boolean(SMTP_USER && SMTP_PASS);
+const SHEETS_URL = env.SHEETS_WEBHOOK_URL || '';   // Google Apps Script web-app URL (see google-apps-script.gs)
+const SHEETS_SECRET = env.SHEETS_SECRET || '';
+const SHEETS_CONFIGURED = Boolean(SHEETS_URL && SHEETS_SECRET);
 
 const MAX_BODY = 20 * 1024;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -159,7 +162,7 @@ function validate(b) {
   };
   if (d.name.length < 2 || d.name.length > 80 || !/^[\p{L}][\p{L}\p{M} .'\-]*$/u.test(d.name)) e.name = 'Please enter your full name.';
   if (d.email.length > 120 || !/^[^\s@<>()[\]\\,;:"]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/.test(d.email)) e.email = 'Please enter a valid email address.';
-  const mob = d.mobile.replace(/^\+?91/, '').replace(/^0/, '');
+  const mob = d.mobile.replace(/^(?:\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '');
   if (!/^[6-9]\d{9}$/.test(mob)) e.mobile = 'Please enter a valid 10-digit Indian mobile number.'; else d.mobile = mob;
   if (!TYPES.includes(d.enquiryType)) e.enquiryType = 'Please choose how you are enquiring.';
   if (d.college.length < 2 || d.college.length > 140) e.college = 'Please enter your college or institution.';
@@ -206,6 +209,22 @@ function buildMail(d, ref, ip) {
     subject: oneLine('New enquiry [' + ref + '] ' + d.name + ' – ' + d.domain),
     text, html
   };
+}
+
+/* Append a row to the Google Sheet through the Apps Script web app. Resolves true/false, never throws. */
+async function appendToSheet(type, data) {
+  if (!SHEETS_CONFIGURED) return false;
+  try {
+    const r = await fetch(SHEETS_URL, {
+      method: 'POST', redirect: 'follow', signal: AbortSignal.timeout(15000),
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // text/plain avoids a CORS pre-flight on Apps Script
+      body: JSON.stringify({ secret: SHEETS_SECRET, type, data })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok) return true;
+    console.error('[sheet] rejected', type, r.status, j.error || '');
+  } catch (err) { console.error('[sheet] failed', type, err.message); }
+  return false;
 }
 
 function makeRef() {
@@ -271,25 +290,29 @@ async function handleEnquiry(req, res) {
   if (prior && Date.now() - prior.ts < DEDUPE_TTL_MS) return json(res, 200, { ok: true, duplicate: true, ref: prior.ref });
   if (inFlight.has(hash)) return json(res, 409, { ok: false, error: 'in_progress' });
 
-  if (!MAIL_CONFIGURED) {
-    console.error('[enquiry] SMTP_USER / SMTP_PASS are not configured – cannot deliver enquiries.');
+  if (!MAIL_CONFIGURED && !SHEETS_CONFIGURED) {
+    console.error('[enquiry] Neither SMTP nor the Google Sheet is configured - cannot deliver enquiries.');
     return json(res, 503, { ok: false, error: 'mail_not_configured' });
   }
-  if (dailyCapReached()) return json(res, 503, { ok: false, error: 'daily_cap' });
+  const mailOk = MAIL_CONFIGURED && !dailyCapReached();
+  if (!mailOk && !SHEETS_CONFIGURED) return json(res, 503, { ok: false, error: 'daily_cap' });
 
   const ref = makeRef();
   inFlight.add(hash);
   try {
-    await getTransport().sendMail(buildMail(data, ref, ip));
-    daily.count++;
+    const [mailed, sheeted] = await Promise.all([
+      mailOk ? getTransport().sendMail(buildMail(data, ref, ip)).then(() => { daily.count++; return true; }).catch(err => { console.error('[enquiry] mail failure', ref, err.code || '', err.message); return false; }) : false,
+      appendToSheet('enquiry', Object.assign({ ref }, data))
+    ]);
+    if (!mailed && !sheeted) {
+      saveFailed(data, ref);
+      return json(res, 502, { ok: false, error: 'mail_failed' });
+    }
     const rec = { ref, ts: Date.now() };
     seen.set(hash, rec); if (key) keys.set(key, rec);
-    console.log('[enquiry] delivered', ref);
+    console.log('[enquiry] delivered', ref, mailed ? 'mail' : '', sheeted ? 'sheet' : '');
+    if ((MAIL_CONFIGURED && !mailed) || (SHEETS_CONFIGURED && !sheeted)) saveFailed(data, ref);   // keep a local copy of anything one channel missed
     return json(res, 200, { ok: true, ref });
-  } catch (err) {
-    console.error('[enquiry] mail failure', ref, err.code || '', err.message);
-    saveFailed(data, ref);
-    return json(res, 502, { ok: false, error: 'mail_failed' });
   } finally {
     inFlight.delete(hash);
   }
@@ -302,7 +325,7 @@ function validateLead(b) {
   const d = { name: clean(b.name, 80), email: clean(b.email, 120).toLowerCase(), mobile: String(b.mobile == null ? '' : b.mobile).replace(/[\s\-()]/g, ''), college: clean(b.college, 140) };
   if (d.name.length < 2 || d.name.length > 80 || !/^[\p{L}][\p{L}\p{M} .'\-]*$/u.test(d.name)) e.name = 'Please enter your full name.';
   if (d.email.length > 120 || !/^[^\s@<>()[\]\\,;:"]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/.test(d.email)) e.email = 'Please enter a valid email address.';
-  const mob = d.mobile.replace(/^\+?91/, '').replace(/^0/, '');
+  const mob = d.mobile.replace(/^(?:\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '');
   if (!/^[6-9]\d{9}$/.test(mob)) e.mobile = 'Please enter a valid 10-digit Indian mobile number.'; else d.mobile = mob;
   if (d.college.length < 2 || d.college.length > 140) e.college = 'Please enter your college or institution.';
   if (b.consent !== true) e.consent = 'Please accept the privacy consent to continue.';
@@ -320,8 +343,8 @@ function buildLeadMail(d, ref, ip) {
   return { from: '"Thiranex E-Learning" <' + MAIL_FROM + '>', to: MAIL_TO, replyTo: '"' + d.name.replace(/["\\]/g, '') + '" <' + d.email + '>', subject: oneLine('Brochure download [' + ref + '] ' + d.name + ' – ' + d.college), text, html };
 }
 
-function saveLead(d, ref, mailed) {
-  try { fs.appendFileSync(path.join(__dirname, 'brochure-leads.jsonl'), JSON.stringify({ ref, at: new Date().toISOString(), mailed, ...d }) + '\n', { mode: 0o600 }); return true; }
+function saveLead(d, ref, mailed, sheeted) {
+  try { fs.appendFileSync(path.join(__dirname, 'brochure-leads.jsonl'), JSON.stringify({ ref, at: new Date().toISOString(), mailed, sheeted, ...d }) + '\n', { mode: 0o600 }); return true; }
   catch (err) { console.error('[brochure] could not write brochure-leads.jsonl:', err.message); return false; }
 }
 
@@ -347,14 +370,15 @@ async function handleBrochure(req, res) {
   const again = leadSeen.has(hash) && Date.now() - leadSeen.get(hash) < DEDUPE_TTL_MS;
   if (!again) {
     // The lead is always stored on the server; the e-mail is sent when SMTP is configured.
-    let mailed = false;
-    if (MAIL_CONFIGURED && !dailyCapReached()) {
-      try { await getTransport().sendMail(buildLeadMail(data, ref, ip)); daily.count++; mailed = true; }
-      catch (err) { console.error('[brochure] mail failure', ref, err.code || '', err.message); }
-    }
-    if (!saveLead(data, ref, mailed) && !mailed) return json(res, 502, { ok: false, error: 'lead_not_saved' });
+    const [mailed, sheeted] = await Promise.all([
+      (MAIL_CONFIGURED && !dailyCapReached())
+        ? getTransport().sendMail(buildLeadMail(data, ref, ip)).then(() => { daily.count++; return true; }).catch(err => { console.error('[brochure] mail failure', ref, err.code || '', err.message); return false; })
+        : false,
+      appendToSheet('brochure', Object.assign({ ref }, data))
+    ]);
+    if (!saveLead(data, ref, mailed, sheeted) && !mailed && !sheeted) return json(res, 502, { ok: false, error: 'lead_not_saved' });
     leadSeen.set(hash, Date.now());
-    console.log('[brochure] lead', ref, mailed ? 'e-mailed' : 'saved to brochure-leads.jsonl only');
+    console.log('[brochure] lead', ref, (mailed ? 'mail ' : '') + (sheeted ? 'sheet ' : '') + 'file');
   }
   const token = crypto.randomBytes(18).toString('hex');
   tokens.set(token, Date.now() + TOKEN_TTL_MS);
@@ -374,7 +398,7 @@ const server = http.createServer((req, res) => {
   let pathname;
   try { pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch (e) { res.writeHead(400); return res.end(); }
 
-  if (pathname === '/healthz') return json(res, 200, { ok: true, mail: MAIL_CONFIGURED });
+  if (pathname === '/healthz') return json(res, 200, { ok: true, mail: MAIL_CONFIGURED, sheet: SHEETS_CONFIGURED });
   if (pathname === '/api/enquiry') {
     return handleEnquiry(req, res).catch(err => { console.error('[enquiry] unexpected', err); if (!res.headersSent) json(res, 500, { ok: false, error: 'server_error' }); });
   }
@@ -409,7 +433,8 @@ if (process.argv.includes('--test-mail')) {
 } else {
   server.listen(PORT, HOST, () => {
     console.log('Thiranex landing page running on http://' + (HOST === '0.0.0.0' ? 'localhost' : HOST) + ':' + PORT + '  (site URL: ' + SITE_URL + ')');
-    console.log(MAIL_CONFIGURED ? 'Enquiries will be e-mailed to ' + MAIL_TO + ' via ' + SMTP_HOST + ':' + SMTP_PORT : 'WARNING: SMTP_USER / SMTP_PASS not set – the enquiry form will return an error until they are configured (see README.md).');
+    console.log(SHEETS_CONFIGURED ? 'Leads will also be appended to the Google Sheet.' : 'Google Sheet not configured (SHEETS_WEBHOOK_URL / SHEETS_SECRET) - see README.md.');
+    console.log(MAIL_CONFIGURED ? 'Enquiries will be e-mailed to ' + MAIL_TO + ' via ' + SMTP_HOST + ':' + SMTP_PORT : 'WARNING: SMTP_USER / SMTP_PASS not set - the enquiry form will return an error until they are configured (see README.md).');
   });
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
 }
