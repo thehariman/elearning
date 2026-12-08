@@ -59,6 +59,12 @@ Any other SMTP provider (Zoho, Brevo, Amazon SES, Google Workspace) works. Set `
 
 Each enquiry arrives as one e-mail, subject `New enquiry [THX-YYYYMMDD-XXXXXX] Name – Domain`, with **Reply-To set to the student**, so you can answer straight from the inbox. If sending fails, the student sees an error, and the enquiry is also saved to `failed-enquiries.jsonl` on the server so nothing is lost.
 
+## Static hosting (GitHub Pages, Netlify) - no server needed
+
+On static hosting there is no Node server, so the forms are sent straight to the Google Apps Script (`DIRECT_URL` at the top of `script.js`). The script validates the input, blocks spam (hidden field, minimum fill time, duplicate and flood limits), adds the row to the sheet and e-mails training.thiranex@gmail.com. Only the Apps Script steps in the next section are needed; `SHEETS_SECRET` is for the Node server only.
+
+Limits of this mode: the brochure PDF is a normal public file (the popup asks for details first but the PDF link itself cannot be hidden), Gmail allows about 100 script e-mails per day (rows are always saved in the sheet), and the site's address must not change the `DIRECT_URL` (it is the same for any domain).
+
 ## Store leads in Google Sheets
 
 Every enquiry and every brochure-download lead is added as a row to a Google Sheet, in addition to the e-mail. The sheet is written by a small Google Apps Script that you own, so no Google credentials are ever stored on the website server. Only a shared secret is.
@@ -72,6 +78,7 @@ Every enquiry and every brochure-download lead is added as a row to a Google She
 
 Notes:
 - Requests without the correct secret are rejected, so the public web-app URL cannot be used to write to your sheet.
+- **After pasting a new version of the script you must redeploy it:** Deploy → Manage deployments → pencil icon → Version: *New version* → Deploy. Approve the extra permission to send email. The URL stays the same.
 - If you later edit the script, use **Deploy → Manage deployments → Edit → New version** (the URL stays the same).
 - If the sheet is unreachable, the e-mail still goes out and a copy is kept in `failed-enquiries.jsonl` / `brochure-leads.jsonl` on the server. An enquiry is accepted if at least one of e-mail or sheet succeeds.
 - Keep the sheet private; it contains students' personal details.

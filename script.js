@@ -4,7 +4,42 @@
 
   var MAIL = 'training.thiranex@gmail.com';
   /* Opened by double-clicking index.html: there is no server behind /api, so say so plainly */
-  var AS_FILE = location.protocol === 'file:';
+  /* Static hosting (GitHub Pages etc.) has no Node server: forms are then sent straight to the Google Apps Script
+     web app, which validates, stores the row in the sheet and e-mails the team. Not a secret: the script
+     itself rejects bad input and spam. Leave empty to require the Node server. */
+  var DIRECT_URL = 'https://script.google.com/macros/s/AKfycbxcQUHE0_ccCMcpTUMwq184JwRzfYN-W16F9idfdVKreOBbYD-0AsWIP3xK9x-36ilu/exec';
+  var BROCHURE_PATH = 'Thiranex-Programme-Brochure.pdf';
+  var NO_SERVER = location.protocol === 'file:' || /\.github\.io$/.test(location.hostname);
+  var AS_FILE = location.protocol === 'file:' && !DIRECT_URL;
+
+  function viaNode(kind, payload, signal) {
+    return fetch(kind === 'enquiry' ? '/api/enquiry' : '/api/brochure', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(payload), signal: signal
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) { return { status: res.status, data: data }; });
+    }).catch(function () { return { status: 0, data: {} }; });
+  }
+  function viaSheet(kind, payload, signal) {
+    return fetch(DIRECT_URL, {
+      method: 'POST', redirect: 'follow', signal: signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },          // no CORS pre-flight needed
+      body: JSON.stringify({ type: kind, data: payload })
+    }).then(function (res) { return res.json(); }).then(function (data) {
+      if (data && data.ok) { if (kind === 'brochure') data.url = BROCHURE_PATH; return { status: 200, data: data }; }
+      var st = data && data.errors ? 400 : (data && data.error === 'rate_limited' ? 429 : 502);
+      return { status: st, data: data || {} };
+    });
+  }
+  /* Node server first; if there is none (404/405/unreachable) use the Apps Script. Resolves {status,data}, rejects on network failure. */
+  function send(kind, payload, signal) {
+    var first = NO_SERVER ? Promise.resolve({ status: 0, data: {} }) : viaNode(kind, payload, signal);
+    return first.then(function (r) {
+      if (r.status !== 0 && r.status !== 404 && r.status !== 405) return r;
+      if (!DIRECT_URL) { if (r.status === 0) throw new Error('network'); return r; }
+      return viaSheet(kind, payload, signal);
+    });
+  }
   var IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   var LOCAL_503 = 'The server is running, but no delivery is set up yet. Open the <strong>.env</strong> file in the project folder, fill in <strong>SHEETS_SECRET</strong> (and/or <strong>SMTP_PASS</strong>), then close and re-run start.bat.';
   var FILE_MSG = 'This page was opened as a plain file, so the form cannot reach the server. Double-click <strong>start.bat</strong> in the project folder and use <strong>http://localhost:3000</strong>, or open the live website.';
@@ -124,14 +159,7 @@
       var d = val('mobile').replace(/[\s\-()]/g, '').replace(/^(?:\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '');
       var ctrl = 'AbortController' in window ? new AbortController() : null;
       var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 25000);
-      fetch('/api/brochure', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify({ name: val('name'), email: val('email'), mobile: d, college: val('college'), consent: true, website: document.getElementById('b-website').value, elapsed: Date.now() - bopenedAt }),
-        signal: ctrl ? ctrl.signal : undefined
-      }).then(function (res) {
-        return res.json().catch(function () { return {}; }).then(function (data) { return { status: res.status, data: data }; });
-      }).then(function (r) {
+      send('brochure', { name: val('name'), email: val('email'), mobile: d, college: val('college'), consent: true, website: document.getElementById('b-website').value, elapsed: Date.now() - bopenedAt }, ctrl ? ctrl.signal : undefined).then(function (r) {
         clearTimeout(timer);
         if (r.status === 200 && r.data.ok && r.data.url) {
           var a = document.getElementById('bm-link');
@@ -309,14 +337,7 @@
     var ctrl = 'AbortController' in window ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 25000);
 
-    fetch('/api/enquiry', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: ctrl ? ctrl.signal : undefined
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) { return { status: res.status, data: data }; });
-    }).then(function (r) {
+    send('enquiry', payload, ctrl ? ctrl.signal : undefined).then(function (r) {
       clearTimeout(timer);
       if (r.status === 200 && r.data.ok) {
         try { sessionStorage.removeItem('thx-enq-key'); } catch (e) { /* ignore */ }
